@@ -2524,39 +2524,9 @@ void GeodesicDerep::compute_isolation_scores_brute() {
         }
     }
 
-    std::vector<uint64_t> sizes;
-    sizes.reserve(n);
-    for (const auto& e : embeddings_) sizes.push_back(e.genome_size);
-    std::nth_element(sizes.begin(), sizes.begin() + n / 2, sizes.end());
-    float median_sz = static_cast<float>(sizes[n / 2]);
-    if (median_sz == 0.0f) median_sz = 1.0f;
-
-    // Permutation sort: avoid O(n log n) random swaps of large GenomeEmbedding structs.
-    // Sort by isolation × sqrt(size), with quality as tie-breaker only.
-    // Quality should NOT multiply fitness — that anti-correlates with isolation when
-    // using ad-hoc scores, creating a parabolic fitness that selects mediocre genomes.
-    {
-        std::vector<size_t> perm(n);
-        std::iota(perm.begin(), perm.end(), 0);
-        std::sort(perm.begin(), perm.end(), [&](size_t a, size_t b) {
-            float la = std::sqrt(static_cast<float>(embeddings_[a].genome_size) / median_sz);
-            float lb = std::sqrt(static_cast<float>(embeddings_[b].genome_size) / median_sz);
-            // Primary: isolation × sqrt(size) — pure diversity signal
-            float fa = embeddings_[a].isolation_score * la;
-            float fb = embeddings_[b].isolation_score * lb;
-            if (fa != fb) return fa > fb;
-            // Tie-breaker: higher quality wins
-            if (embeddings_[a].quality_score != embeddings_[b].quality_score)
-                return embeddings_[a].quality_score > embeddings_[b].quality_score;
-            return embeddings_[a].genome_id < embeddings_[b].genome_id;
-        });
-        std::vector<GenomeEmbedding> sorted;
-        sorted.reserve(n);
-        for (size_t idx : perm) sorted.push_back(std::move(embeddings_[idx]));
-        embeddings_ = std::move(sorted);
-    }
-
-    // Rebuild canonical ID → row map after sort
+    // Rows stay in genome_id order, as in the HNSW path. The flat sketch arrays are
+    // indexed by row and are not moved with embeddings_, so reordering here made every
+    // exact Jaccard after this point compare the sketches of two other genomes.
     gid_to_row_.clear();
     gid_to_row_.reserve(n);
     for (size_t i = 0; i < n; ++i)
@@ -2942,7 +2912,9 @@ std::vector<SimilarityEdge> GeodesicDerep::select_representatives() {
             float best = max_sim_to_rep[j];
             uint64_t best_rep = nearest_rep[j];
             for (size_t k = 0; k < nb; ++k) {
-                const float sim = dot_product_simd(batch_vecs[k], vj, dim);
+                // Small taxa have no embedding (rows are zero): use the exact similarity.
+                const float sim = n > SMALL_N_THRESHOLD ? dot_product_simd(batch_vecs[k], vj, dim)
+                                                        : sim_fn(batch_idx[k], j);
                 if (sim > best) { best = sim; best_rep = batch_gids[k]; }
             }
             max_sim_to_rep[j] = best;
