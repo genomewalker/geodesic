@@ -3365,8 +3365,8 @@ std::vector<SimilarityEdge> GeodesicDerep::select_representatives() {
                 }
                 // Phase 2: linear fallback only if HNSW top-K found nothing certified
                 if (best_rep_row == SIZE_MAX) {
-                    for (size_t k = 0; k < n_cert_reps; ++k) {
-                        size_t ri = cert_rep_idx[k];
+                    // cert_rep_idx shrinks when pruning rebuilds it; n_cert_reps is the pre-pruning count.
+                    for (size_t ri : cert_rep_idx) {
                         auto [cert, jac] = oph_cert_jac(i, ri);
                         if (!cert) continue;
                         if (jac > best_cert_jac) { best_cert_jac = jac; best_rep_row = ri; }
@@ -3621,16 +3621,36 @@ std::vector<SimilarityEdge> GeodesicDerep::select_representatives() {
                         cert_rep_idx.push_back(it->second);
                     }
                 }
+                // cert_scan filters its HNSW search by rep_set: without this refresh it returns
+                // pruned representatives, and the caller turns every edge target back into a
+                // representative.
+                rep_set.clear();
+                rep_set.insert(representatives.begin(), representatives.end());
                 // Update nearest_rep / max_sim_to_rep from precomputed cert_reps.
+                std::vector<size_t> orphans;
                 cert_set_ef();
                 for (size_t i = 0; i < n; ++i) {
                     if (is_rep_row[i]) continue;
-                    if (store_.quality_scores[i] == 0.0f) continue;
                     // Check assigned rep is still alive; if not, find first surviving certifier.
                     auto rep_it = gid_to_row_.find(nearest_rep[i]);
                     const bool old_ok = (rep_it != gid_to_row_.end() &&
                                          is_rep_row[rep_it->second]);
                     if (old_ok) continue;
+                    if (store_.quality_scores[i] == 0.0f) {
+                        // Excluded genomes are never representatives and have no certifiers:
+                        // point them at the most similar surviving representative.
+                        float best = -2.0f;
+                        size_t best_row = SIZE_MAX;
+                        for (size_t ri : cert_rep_idx) {
+                            const float sim = sim_fn(i, ri);
+                            if (sim > best) { best = sim; best_row = ri; }
+                        }
+                        if (best_row != SIZE_MAX) {
+                            nearest_rep[i]    = store_.genome_ids[best_row];
+                            max_sim_to_rep[i] = best;
+                        }
+                        continue;
+                    }
                     uint64_t new_rep = best_surviving_cert(i, UINT64_MAX);
                     if (new_rep != UINT64_MAX) {
                         nearest_rep[i] = new_rep;
@@ -3645,10 +3665,25 @@ std::vector<SimilarityEdge> GeodesicDerep::select_representatives() {
                         if (best_row != SIZE_MAX) {
                             nearest_rep[i]    = store_.genome_ids[best_row];
                             max_sim_to_rep[i] = static_cast<float>(best_jac);
+                        } else {
+                            orphans.push_back(i);
                         }
                     }
                 }
                 cert_restore_ef();
+                // No surviving representative certifies these genomes: each represents itself
+                // rather than keep an edge to a pruned representative.
+                for (size_t i : orphans) {
+                    representatives.push_back(store_.genome_ids[i]);
+                    is_rep_row[i]     = true;
+                    nearest_rep[i]    = store_.genome_ids[i];
+                    max_sim_to_rep[i] = 1.0f;
+                }
+                if (!orphans.empty()) {
+                    std::sort(representatives.begin(), representatives.end());
+                    spdlog::info("GEODESIC: Pruning: {} genome(s) left without a certifying representative now represent themselves",
+                                 orphans.size());
+                }
             } else if (is_verbose()) {
                 spdlog::info("GEODESIC: Pruning: no redundant reps found");
             }
@@ -3686,6 +3721,7 @@ std::vector<SimilarityEdge> GeodesicDerep::select_representatives() {
     const double J_threshold = q_t / (2.0 - q_t);
     const double J_margin = 3.0 / std::sqrt(static_cast<double>(runtime_dim_));
 
+    size_t n_edges_to_non_rep = 0;
     for (size_t i = 0; i < n; ++i) {
         if (is_rep_row[i]) continue;
 
@@ -3696,6 +3732,7 @@ std::vector<SimilarityEdge> GeodesicDerep::select_representatives() {
             continue;
         }
         const size_t rep_idx = it->second;
+        if (!is_rep_row[rep_idx]) ++n_edges_to_non_rep;
 
         // Start with the fast CountSketch estimate
         double J_est = static_cast<double>(max_sim_to_rep[i]);
@@ -3726,6 +3763,10 @@ std::vector<SimilarityEdge> GeodesicDerep::select_representatives() {
         edges.push_back(edge);
     }
 
+    // The caller makes every edge target a representative, so an edge to a removed
+    // representative silently brings it back.
+    if (n_edges_to_non_rep > 0)
+        spdlog::error("GEODESIC: {} edge(s) point to a genome that is not a representative", n_edges_to_non_rep);
     if (is_verbose()) spdlog::info("GEODESIC: DONE - {} diverse representatives from {} genomes (SIMD+parallel, NO skani!)",
                  representatives.size(), n);
 

@@ -581,8 +581,10 @@ TaxonResult process_taxon(
                 std::min(diversity_threshold, mst_threshold));
             // theta/4 ensures coverage-preserving merge: by triangle inequality,
             // theta/2 can leave genomes 1.5*theta away from kept rep.
-            min_rep_distance = std::min(static_cast<float>(nn.p5),
-                                        diversity_threshold * 0.25f);
+            // Floor above zero: in a clonal taxon P5 of the NN distances is 0, and a zero radius
+            // merges nothing, so identical genomes (distance exactly 0) stayed separate representatives.
+            min_rep_distance = std::max(1e-4f, std::min(static_cast<float>(nn.p5),
+                                                        diversity_threshold * 0.25f));
 
             geodesic.set_diversity_threshold(diversity_threshold);
             geodesic.set_min_rep_distance(min_rep_distance);
