@@ -53,6 +53,9 @@ namespace derep {
 
 // Skip HNSW build and IsolationForest for small taxa — brute-force is faster
 static constexpr size_t SMALL_N_THRESHOLD = 50;
+// Two representatives at or above this identity over this shared fraction are the same genome.
+static constexpr double NEAR_IDENTICAL_ANI = 0.999;
+static constexpr double NEAR_IDENTICAL_AF  = 0.95;
 
 // AVX2 optimized dot product — 4 independent accumulators to break
 // the FMA latency chain (4-cycle latency × 0.5-cycle throughput = 8 FMAs in flight).
@@ -2617,26 +2620,17 @@ std::vector<SimilarityEdge> GeodesicDerep::select_representatives() {
         return dot_product_simd(store_.row(i), store_.row(j), dim);
     };
 
+    // Representatives are selected on the exact sketch Jaccard in every taxon. The embedding only
+    // feeds the neighbour statistics computed before this point: selecting on it left near-identical
+    // representatives and fewer genomes close to a representative.
+    if (store_.has_sketch_data()) nystrom_applied_ = false;
+
     // Precomputed cosine thresholds: dist < threshold ↔ sim > cos(threshold * π)
-    // Avoids acos() in every FPS iteration (hot path).
-    // Kernel-scaled Nyström (ANN recall gap): diversity threshold maps to 0 in scaled space,
-    // so FPS covers when cos_sim > 0 rather than > cos(div_thr * π).
-    const float cos_diversity = (nystrom_scaled_j_floor_ > 0.0f)
+    // Kernel-scaled Nyström: the diversity threshold maps to 0 in scaled space.
+    const float cos_diversity = (nystrom_applied_ && nystrom_scaled_j_floor_ > 0.0f)
         ? 0.0f
         : std::cos(cfg_.diversity_threshold * static_cast<float>(M_PI));
     const float cos_min_rep   = std::cos(cfg_.min_rep_distance * static_cast<float>(M_PI));
-
-    // For disconnected-graph taxa (nystrom_taxon_applied_) without a valid unit-sphere
-    // embedding, fall back to exact Jaccard FPS. Valid embeddings: percomp Nyström,
-    // kernel-scaled Nyström, or OPH token sphere — all use hypersphere FPS directly.
-    const bool use_exact_fps = nystrom_taxon_applied_ && !nystrom_multicomp_applied_
-                               && !nystrom_percomp_applied_ && nystrom_scaled_j_floor_ == 0.0f
-                               && !nystrom_oph_sphere_applied_;
-    const bool saved_nystrom = nystrom_applied_;
-    if (use_exact_fps && nystrom_applied_) {
-        nystrom_applied_ = false;
-        spdlog::info("GEODESIC: disconnected-graph exact Jaccard FPS ({} genomes, nystrom_taxon_applied)", n);
-    }
 
     // Precompute length factors using SoA
     std::vector<float> length_factors(n);
@@ -2912,9 +2906,8 @@ std::vector<SimilarityEdge> GeodesicDerep::select_representatives() {
             float best = max_sim_to_rep[j];
             uint64_t best_rep = nearest_rep[j];
             for (size_t k = 0; k < nb; ++k) {
-                // Small taxa have no embedding (rows are zero): use the exact similarity.
-                const float sim = n > SMALL_N_THRESHOLD ? dot_product_simd(batch_vecs[k], vj, dim)
-                                                        : sim_fn(batch_idx[k], j);
+                const float sim = nystrom_applied_ ? dot_product_simd(batch_vecs[k], vj, dim)
+                                                   : sim_fn(batch_idx[k], j);
                 if (sim > best) { best = sim; best_rep = batch_gids[k]; }
             }
             max_sim_to_rep[j] = best;
@@ -3659,6 +3652,63 @@ std::vector<SimilarityEdge> GeodesicDerep::select_representatives() {
             } else if (is_verbose()) {
                 spdlog::info("GEODESIC: Pruning: no redundant reps found");
             }
+        }
+    }
+
+    // Hard floor: no two representatives may be near-identical. Two genomes at identity a that
+    // share a fraction c of their sequence have Jaccard cq/(2-cq) with q = a^k; three standard
+    // errors of the sketch estimate are subtracted so a pair at the limit is still caught.
+    // Kept in order GCF_, GCA_, other, GCMeta_, then smallest accession.
+    // ceiling: serial O(reps x kept) sketch comparisons; upgrade: parallelise the inner scan.
+    if (store_.has_sketch_data() && representatives.size() > 1) {
+        const double cq = NEAR_IDENTICAL_AF * std::pow(NEAR_IDENTICAL_ANI, static_cast<double>(cfg_.kmer_size));
+        const double j0 = cq / (2.0 - cq);
+        const size_t m_sig = store_.sig_span(0).size();
+        const double j_floor = j0 - 3.0 * std::sqrt(j0 * (1.0 - j0) / static_cast<double>(m_sig));
+        auto rank = [&](size_t row) {
+            const std::string& a = store_.accessions[row];
+            return a.rfind("GCF_", 0) == 0 ? 0 : a.rfind("GCA_", 0) == 0 ? 1 : a.rfind("GCMeta_", 0) == 0 ? 3 : 2;
+        };
+        std::vector<size_t> rows;
+        rows.reserve(representatives.size());
+        for (uint64_t gid : representatives) {
+            auto it = gid_to_row_.find(gid);
+            if (it != gid_to_row_.end()) rows.push_back(it->second);
+        }
+        std::sort(rows.begin(), rows.end(), [&](size_t x, size_t y) {
+            const int rx = rank(x), ry = rank(y);
+            return rx != ry ? rx < ry : store_.accessions[x] < store_.accessions[y];
+        });
+        auto jac = [&](size_t x, size_t y) {
+            const auto sa = store_.sig_span(x);
+            const auto sb = store_.sig_span(y);
+            return refine_jaccard_ptr(sa.data(), sb.data(), sa.size());
+        };
+        std::vector<size_t> kept;
+        std::unordered_map<uint64_t, size_t> keeper_of;  // dropped representative -> row of its keeper
+        for (size_t r : rows) {
+            double best = j_floor;
+            size_t keeper = SIZE_MAX;
+            for (size_t k : kept) {
+                const double j = jac(r, k);
+                if (j > best) { best = j; keeper = k; }
+            }
+            if (keeper == SIZE_MAX) kept.push_back(r);
+            else keeper_of[store_.genome_ids[r]] = keeper;
+        }
+        if (!keeper_of.empty()) {
+            for (size_t i = 0; i < n; ++i) {
+                auto it = keeper_of.find(is_rep_row[i] ? store_.genome_ids[i] : nearest_rep[i]);
+                if (it == keeper_of.end()) continue;
+                is_rep_row[i]     = false;
+                nearest_rep[i]    = store_.genome_ids[it->second];
+                max_sim_to_rep[i] = static_cast<float>(jac(i, it->second));
+            }
+            representatives.erase(std::remove_if(representatives.begin(), representatives.end(),
+                                                 [&](uint64_t g) { return keeper_of.count(g) > 0; }),
+                                  representatives.end());
+            spdlog::info("GEODESIC: near-identical floor (Jaccard > {:.4f}) removed {} representative(s) ({} left)",
+                         j_floor, keeper_of.size(), representatives.size());
         }
     }
 
