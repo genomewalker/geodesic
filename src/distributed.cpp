@@ -1,3 +1,4 @@
+#include "core/source_canonicals.hpp"
 #include "distributed.hpp"
 #include "taxonomy/partition.hpp"
 #include "db/grd/grd_merge.hpp"
@@ -40,6 +41,8 @@ int run_scatter(const Config& cfg) {
     }
 
     auto accessions = read_accession_list(cfg.genomes_file);
+    resolve_source_canonicals(accessions, *cfg.pack_dir, dynamic_cast<MultiPackReader*>(gpk_reader.get()),
+                              abs_scatter / "source_aliases.tsv");
     std::unordered_map<std::string, std::string> acc_to_tax;
     acc_to_tax.reserve(accessions.size());
     for (const auto& acc : accessions) {
@@ -54,7 +57,7 @@ int run_scatter(const Config& cfg) {
     pcfg.n_parts          = cfg.n_partitions;
     pcfg.rank             = cfg.partition_rank;
     pcfg.acc_taxonomy     = &acc_to_tax;
-    size_t total = taxonomy::partition_accessions(pcfg);
+    size_t total = taxonomy::partition_accessions(pcfg, accessions);
 
     // 2. Generate worker script (run.sh)
     //    Each line is a self-contained geodesic derep command for one partition.

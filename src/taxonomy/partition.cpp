@@ -1,3 +1,4 @@
+#include "../io/tsv_reader.hpp"
 #include "partition.hpp"
 #include <algorithm>
 #include <fstream>
@@ -34,6 +35,10 @@ std::string extract_rank_key(std::string_view taxonomy, std::string_view rank_pr
 } // namespace
 
 size_t partition_accessions(const PartitionConfig& cfg) {
+    return partition_accessions(cfg, read_accession_list(cfg.input_accessions));
+}
+
+size_t partition_accessions(const PartitionConfig& cfg, const std::vector<std::string>& accessions) {
     if (cfg.n_parts <= 0)
         throw std::runtime_error("n_parts must be >= 1");
     if (!cfg.acc_taxonomy)
@@ -42,25 +47,15 @@ size_t partition_accessions(const PartitionConfig& cfg) {
     const std::string rank_prefix = cfg.rank + "__";
     std::filesystem::create_directories(cfg.output_dir);
 
-    std::ifstream fin(cfg.input_accessions);
-    if (!fin) throw std::runtime_error("Cannot open: " + cfg.input_accessions.string());
-
     std::map<std::string, std::vector<std::string>> rank_accs;
-    std::string line;
     size_t total = 0;
-    while (std::getline(fin, line)) {
-        auto s = line.find_first_not_of(" \t\r\n");
-        if (s == std::string::npos) continue;
-        auto e = line.find_last_not_of(" \t\r\n");
-        auto acc = line.substr(s, e - s + 1);
-        if (acc.empty() || acc[0] == '#') continue;
-
+    for (const auto& acc : accessions) {
         std::string rank_key = "__unknown__";
         auto it = cfg.acc_taxonomy->find(acc);
         if (it != cfg.acc_taxonomy->end())
             rank_key = extract_rank_key(it->second, rank_prefix);
 
-        rank_accs[rank_key].push_back(std::move(acc));
+        rank_accs[rank_key].push_back(acc);
         ++total;
     }
 

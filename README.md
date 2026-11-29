@@ -63,3 +63,14 @@ ANI = (2J/(1+J))^(1/k) × 100.
 ## License
 
 MIT
+
+### Exact source identities in Genopack
+
+With a Genopack library providing `visit_source_canonicals`, `geodesic derep`
+automatically resolves requested source aliases before taxonomy grouping or sketch
+selection. A target in another archive requires the complete pack directory.
+When aliases are present, `<prefix>_source_aliases.tsv` maps each requested alias
+to its canonical accession. Join that accession to the usual dereplication or
+exclusion output to obtain the result for the original sample. Quality, counts
+and clustering use each canonical genome once. Legacy packs without SCAL retain
+their accession-level behavior.

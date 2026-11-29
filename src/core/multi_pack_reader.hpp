@@ -120,6 +120,7 @@ public:
     }
 
     size_t n_archives() const override { return archives_.size(); }
+    const std::filesystem::path& archive_path(size_t i) const { return archives_.at(i).path; }
     size_t n_genomes()  const { return acc_to_arch_.size(); }
 
     uint16_t archive_idx_for_accession(std::string_view acc) const override;

@@ -110,6 +110,7 @@ FetchContent_MakeAvailable(Eigen3)
 
 find_package(Zstd MODULE QUIET)
 find_package(ZLIB REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 # xxhash — required by derep_archive (accession_set_hash, ARMP)
 find_path(Xxhash_INCLUDE_DIR xxhash.h
@@ -134,6 +135,7 @@ add_executable(geodesic
     src/main.cpp
     src/config.cpp
     src/pipeline.cpp
+    src/core/source_canonicals.cpp
     src/update.cpp
     src/io/tsv_reader.cpp
     src/io/lock_writer.cpp
@@ -182,6 +184,7 @@ target_link_libraries(geodesic PRIVATE
     librapidgzip
     pthread
     "${GENOPACK_LIBRARY}"
+    OpenSSL::Crypto
     "${LIBDEFLATE_LIBRARY}"
     ZLIB::ZLIB
 )

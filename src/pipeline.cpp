@@ -1,3 +1,4 @@
+#include "core/source_canonicals.hpp"
 #include "pipeline.hpp"
 #include <iostream>
 #include <malloc.h>
@@ -620,6 +621,8 @@ int run_pipeline(Config& cfg) {
     }
 
     // Build Genome objects — taxonomy resolved from pack TAXN section.
+    resolve_source_canonicals(accessions, *cfg.pack_dir, dynamic_cast<MultiPackReader*>(gpk_reader.get()),
+                              results_dir / (cfg.prefix + "_source_aliases.tsv"));
     auto genomes = accessions_to_genomes(accessions, *gpk_reader, checkm2);
 
     // Group by taxonomy and build Taxon objects.

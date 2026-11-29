@@ -29,6 +29,7 @@ target_link_libraries(tests PRIVATE
     librapidgzip
     Threads::Threads
     "${GENOPACK_LIBRARY}"
+    OpenSSL::Crypto
     "${LIBDEFLATE_LIBRARY}"
     ZLIB::ZLIB
 )
@@ -53,3 +54,13 @@ get_target_property(gate_includes tests INCLUDE_DIRECTORIES)
 target_include_directories(unnamed_species_gate PRIVATE ${gate_includes})
 get_target_property(gate_libs tests LINK_LIBRARIES)
 target_link_libraries(unnamed_species_gate PRIVATE ${gate_libs})
+
+
+get_filename_component(_genopack_build "${GENOPACK_LIBRARY}" DIRECTORY)
+find_program(GENOPACK_TEST_EXECUTABLE genopack HINTS "${_genopack_build}" NO_DEFAULT_PATH)
+if(GENOPACK_TEST_EXECUTABLE)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME geodesic_source_canonicals
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/source_canonicals_cli.py"
+                     "$<TARGET_FILE:geodesic>" "${GENOPACK_TEST_EXECUTABLE}")
+endif()

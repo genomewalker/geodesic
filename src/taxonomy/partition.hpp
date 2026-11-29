@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include <vector>
 #include <unordered_map>
 
 namespace derep::taxonomy {
@@ -19,5 +20,6 @@ struct PartitionConfig {
 // All genomes of the same rank group land in the same part.
 // Returns total genome count.
 size_t partition_accessions(const PartitionConfig& cfg);
+size_t partition_accessions(const PartitionConfig& cfg, const std::vector<std::string>& accessions);
 
 } // namespace derep::taxonomy
