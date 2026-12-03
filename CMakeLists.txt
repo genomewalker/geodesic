@@ -81,8 +81,9 @@ FetchContent_MakeAvailable(thread_pool)
 FetchContent_Declare(hnswlib
     GIT_REPOSITORY https://github.com/nmslib/hnswlib.git
     GIT_TAG v0.8.0
-    PATCH_COMMAND sh -c "git apply --reverse --check \"$1\" 2>/dev/null || exec git apply \"$1\"" --
-                  "${CMAKE_CURRENT_SOURCE_DIR}/patches/hnswlib-prefetch-fix.patch")
+    PATCH_COMMAND "${CMAKE_COMMAND}"
+                  "-DPATCH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/patches/hnswlib-prefetch-fix.patch"
+                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyPatch.cmake")
 FetchContent_MakeAvailable(hnswlib)
 
 # Catch2 v3.7.1
