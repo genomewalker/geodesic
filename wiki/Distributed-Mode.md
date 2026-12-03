@@ -43,6 +43,8 @@ Outputs:
 
 ---
 
+When the pack contains a canonical map, scatter resolves exact aliases before dividing genomes among workers. It writes the requested alias pairs to `source_aliases.tsv` in the scatter directory. Keep this table with the gathered results to trace an original accession back to its cluster.
+
 ## Running workers
 
 The generated `run.sh` contains self-contained commands. Run them however you like:

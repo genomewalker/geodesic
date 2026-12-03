@@ -16,7 +16,15 @@ These are the human-readable companions to the binary `.gpd`.
 
 ### `<prefix>_derep_genomes.tsv`
 
-Every input genome mapped to its representative. One row per genome.
+One row per genome used for dereplication. When the input pack records exact source aliases, several requested accessions can refer to the same genome. To recover the result for an alias, look up its canonical accession in this table or in the exclusion output.
+
+### `<prefix>_source_aliases.tsv`
+
+When a requested accession is an alias, this file records its `source_accession` and `canonical_accession`. The latter identifies the genome passed to clustering and can itself be a cluster member. For example, if A is an exact alias of B and B clusters under C, the alias table records A → B and the dereplication table records B → C.
+
+For a canonical accession stored in another part, pass the directory containing both parts to `--pack`. Geodesic checks that the target maps to itself and has the same sequence signature. Packs without a canonical map keep accession-level behavior.
+
+### Columns in `<prefix>_derep_genomes.tsv`
 
 | Column | Description |
 |--------|-------------|
