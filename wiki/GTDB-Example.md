@@ -20,7 +20,7 @@ dereplication, and interpreting the output.
 genopack `build` requires a tab-separated file with at least three columns:
 
 ```
-accession   file_path   taxonomy
+accession   taxonomy   file_path
 ```
 
 Additional optional columns: `completeness`, `contamination` (CheckM2 values, 0–100).
@@ -35,12 +35,12 @@ awk -F '\t' -v dir="$genome_dir" 'BEGIN { OFS="\t" }
         for (i=1; i<=NF; i++) col[$i]=i
         if (!col["accession"] || !col["gtdb_taxonomy"] ||
             !col["checkm2_completeness"] || !col["checkm2_contamination"]) exit 1
-        print "accession","file_path","taxonomy","completeness","contamination"
+        print "accession","taxonomy","file_path","completeness","contamination"
         next
     }
     {
         acc=$(col["accession"]); sub(/^(GB_|RS_)/,"",acc)
-        print acc,dir "/" acc "_genomic.fna.gz",$(col["gtdb_taxonomy"]),
+        print acc,$(col["gtdb_taxonomy"]),dir "/" acc "_genomic.fna.gz",
               $(col["checkm2_completeness"]),$(col["checkm2_contamination"])
     }' bac120_metadata_r232.tsv > genomes_raw.tsv
 ```
@@ -51,28 +51,23 @@ This example uses the CheckM2 column names. If the metadata uses another quality
 
 ## 2. Normalise taxonomy
 
-GTDB lineages (`d__;p__;c__;o__;f__;g__;s__`) have 7 ranks. genopack's taxonomy
-normaliser expands them to 10 canonical ranks (domain → phylum → class → order →
-family → tribe → genus → species → strain → accession), filling missing ranks from
-NCBI taxdump where available.
+Pass accession and lineage in the first two columns of the normalization input. The output uses the rank prefixes `d,l,k,p,c,o,f,g,s,S` and preserves the remaining columns.
 
 ```bash
 genopack taxonomy normalize \
     -i genomes_raw.tsv \
     -o genomes_norm.tsv \
-    --ncbi-taxdump /data/taxdump/
+    --ncbi-taxdump taxdump/
 ```
 
 The output `genomes_norm.tsv` has the same column order with the taxonomy column
 replaced by the normalised 10-rank lineage. Inspect a few lines:
 
 ```bash
-head -3 genomes_norm.tsv | cut -f3
-# d__Bacteria;p__Pseudomonadota;c__Gammaproteobacteria;o__Enterobacterales;...
+head -3 genomes_norm.tsv | cut -f2
 ```
 
-If you don't have NCBI taxdump, omit `--ncbi-taxdump`; ranks not present in GTDB
-will be filled with synthetic placeholders (`t__`, `st__`).
+For a GTDB-only input, omit `--ncbi-taxdump`.
 
 ---
 
