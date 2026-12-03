@@ -391,12 +391,12 @@ void MultiPackReader::visit_sketch_batches_multi_k(
         auto& sl = slices[aidx];
         if (sl.global_idx.empty()) continue;
         std::lock_guard<std::mutex> lk(arch_sketch_mu_[aidx]);
-        for (uint32_t k : ks) {
-            archives_[aidx].reader->sketch_for_ids(sl.sorted_ids, k, sz,
-                [&](size_t local_idx, const genopack::SketchResult& sk) {
-                    cb(sl.sorted_gidx[local_idx], k, sk);
-                });
-        }
+        // A frame holds every k, so one pass reads and decompresses it once.
+        archives_[aidx].reader->sketch_for_ids_multi_k(sl.sorted_ids, sz,
+            [&](size_t local_idx, uint32_t, const genopack::SketchResult& sk) {
+                if (std::find(ks.begin(), ks.end(), sk.kmer_size) != ks.end())
+                    cb(sl.sorted_gidx[local_idx], sk.kmer_size, sk);
+            });
         fadvise_dontneed_(archives_[aidx].path);
     }
 }

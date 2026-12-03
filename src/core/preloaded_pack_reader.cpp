@@ -1,5 +1,6 @@
 #include "preloaded_pack_reader.hpp"
 #include "logging.hpp"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -27,6 +28,7 @@ void PreloadedPackReader::clear_store_() {
 size_t PreloadedPackReader::bytes() const noexcept {
     size_t b = 0;
     for (const auto& [k, st] : k_stores_) {
+        b += st.present.size();
         b += st.sigs.size()  * sizeof(uint16_t);
         b += st.sig2s.size() * sizeof(uint16_t);
         b += st.masks.size() * sizeof(uint64_t);
@@ -45,31 +47,9 @@ void PreloadedPackReader::populate_store_(
     st.sigs.assign(static_cast<size_t>(n) * sz, 0);
     st.sig2s.assign(static_cast<size_t>(n) * sz, 0);
     st.masks.assign(static_cast<size_t>(n) * mw, 0);
+    st.present.assign(n, 0);
     st.n_real_bins.assign(n, 0);
     st.genome_lengths.assign(n, 0);
-
-    std::atomic<size_t> hits{0};
-    std::mutex map_mu;
-
-    inner_->visit_sketch_batches(accessions, st.k, sz,
-        [&](size_t i, const genopack::SketchResult& sk) {
-            if (sk.sketch_size != sz || sk.mask_words != mw) return;
-            std::memcpy(st.sigs.data()  + static_cast<size_t>(i) * sz,
-                        sk.sig,  sz * sizeof(uint16_t));
-            std::memcpy(st.sig2s.data() + static_cast<size_t>(i) * sz,
-                        sk.sig2, sz * sizeof(uint16_t));
-            std::memcpy(st.masks.data() + static_cast<size_t>(i) * mw,
-                        sk.mask, mw * sizeof(uint64_t));
-            st.n_real_bins[i]    = sk.n_real_bins;
-            st.genome_lengths[i] = sk.genome_length;
-            {
-                std::lock_guard<std::mutex> lk(map_mu);
-                acc_to_idx_.emplace(accessions[i], static_cast<uint32_t>(i));
-            }
-            hits.fetch_add(1, std::memory_order_relaxed);
-        });
-    spdlog::info("PRELOAD: k={} sz={} hits={}/{}",
-                 st.k, sz, hits.load(std::memory_order_relaxed), n);
 }
 
 std::pair<size_t, size_t> PreloadedPackReader::preload(
@@ -88,24 +68,48 @@ std::pair<size_t, size_t> PreloadedPackReader::preload_multi(
     const uint32_t mw = (sz + 63u) / 64u;
     auto t0 = std::chrono::steady_clock::now();
 
-    for (uint32_t k : ks) {
-        try {
+    // Every k is filled in one pass over the archive: a sketch frame holds all of
+    // them, so it is read and decompressed once instead of once per k.
+    try {
+        for (uint32_t k : ks) {
             KStore st;
             st.k = k;
             st.sz = sz;
             st.mask_words = mw;
             populate_store_(st, accessions, n_threads);
             k_stores_.emplace(k, std::move(st));
-            // Drop inner caches between ks: prevents per-k cache stacking
-            // that pushes peak above the cgroup limit on large buckets.
-            inner_->release_sketches();
-        } catch (const std::bad_alloc& e) {
-            spdlog::error("preload_multi: allocation failed at k={} (sz={}): {}",
-                          k, sz, e.what());
-            clear_store_();
-            throw;
         }
+    } catch (const std::bad_alloc& e) {
+        spdlog::error("preload_multi: allocation failed (sz={}): {}", sz, e.what());
+        clear_store_();
+        throw;
     }
+
+    std::vector<std::atomic<size_t>> hits(ks.size());
+    std::mutex map_mu;
+    inner_->visit_sketch_batches_multi_k(accessions, ks, sz,
+        [&](size_t i, uint32_t k, const genopack::SketchResult& sk) {
+            if (sk.sketch_size != sz || sk.mask_words != mw) return;
+            KStore& st = k_stores_.find(k)->second;
+            std::memcpy(st.sigs.data()  + static_cast<size_t>(i) * sz,
+                        sk.sig,  sz * sizeof(uint16_t));
+            std::memcpy(st.sig2s.data() + static_cast<size_t>(i) * sz,
+                        sk.sig2, sz * sizeof(uint16_t));
+            std::memcpy(st.masks.data() + static_cast<size_t>(i) * mw,
+                        sk.mask, mw * sizeof(uint64_t));
+            st.present[i] = 1;
+            st.n_real_bins[i]    = sk.n_real_bins;
+            st.genome_lengths[i] = sk.genome_length;
+            {
+                std::lock_guard<std::mutex> lk(map_mu);
+                acc_to_idx_.emplace(accessions[i], static_cast<uint32_t>(i));
+            }
+            hits[std::find(ks.begin(), ks.end(), k) - ks.begin()].fetch_add(1, std::memory_order_relaxed);
+        });
+    inner_->release_sketches();
+    for (size_t j = 0; j < ks.size(); ++j)
+        spdlog::info("PRELOAD: k={} sz={} hits={}/{}", ks[j], sz,
+                     hits[j].load(std::memory_order_relaxed), accessions.size());
     trim_heap();
 
     auto t1 = std::chrono::steady_clock::now();
@@ -152,7 +156,7 @@ void PreloadedPackReader::visit_sketch_batches(
 
         for (size_t i = 0; i < accessions.size(); ++i) {
             auto pos = acc_to_idx_.find(accessions[i]);
-            if (pos == acc_to_idx_.end()) {
+            if (pos == acc_to_idx_.end() || !st.present[pos->second]) {
                 miss_accs.push_back(accessions[i]);
                 miss_orig.push_back(i);
                 continue;

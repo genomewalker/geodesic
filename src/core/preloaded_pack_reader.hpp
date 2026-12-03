@@ -144,6 +144,7 @@ private:
         std::vector<uint16_t> sigs;    // [N * sz]
         std::vector<uint16_t> sig2s;   // [N * sz]
         std::vector<uint64_t> masks;   // [N * mask_words]
+        std::vector<uint8_t> present; // an accession can lack a sketch at this k
         std::vector<uint32_t> n_real_bins;
         std::vector<uint64_t> genome_lengths;
     };

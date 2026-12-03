@@ -1,4 +1,5 @@
 #include "core/source_canonicals.hpp"
+#include <cstdlib>
 #include "pipeline.hpp"
 #include <iostream>
 #include <malloc.h>
@@ -94,11 +95,36 @@ std::vector<Genome> accessions_to_genomes(
     const std::unordered_map<std::string, CheckM2Quality>& checkm2) {
     std::vector<Genome> genomes;
     genomes.reserve(accessions.size());
+    std::unordered_map<std::string, std::string> required_sources;
+    const char* overlay = std::getenv("GEODESIC_CHECKED_SINGLETON_SOURCES");
+    if (overlay) {
+        std::ifstream input(overlay);
+        if (!input) throw std::runtime_error("Cannot open checked singleton sources");
+        std::string line;
+        while (std::getline(input,line)) {
+            const auto tab = line.find('\t');
+            if (tab == 0 || tab == std::string::npos || tab+1 >= line.size() ||
+                line.find('\t',tab+1) != std::string::npos ||
+                !required_sources.emplace(line.substr(0,tab),line.substr(tab+1)).second)
+                throw std::runtime_error("Invalid or duplicate checked singleton source");
+        }
+        if (input.bad() || required_sources.size() != accessions.size())
+            throw std::runtime_error("Singleton map differs from requested accession count");
+    }
     size_t n_missing_tax = 0;
     for (const auto& acc : accessions) {
         Genome g;
         g.accession = acc;
         g.taxonomy = pack.taxonomy_for_accession(acc);
+        if (overlay) {
+            const auto it = required_sources.find(acc);
+            if (it == required_sources.end() || g.taxonomy.empty() || it->second != g.taxonomy)
+                throw std::runtime_error("Singleton source accession or native taxonomy mismatch: "+acc);
+            required_sources.erase(it);
+            // This accession-specific key exists solely to enter native singleton
+            // processing. The independently verified reporting namespace holds the LCA.
+            g.taxonomy = "d__;l__;k__;p__;c__;o__;f__;g__;s__"+acc+";S__"+acc;
+        }
         if (g.taxonomy.empty()) {
             ++n_missing_tax;
             continue;
@@ -742,7 +768,8 @@ int run_pipeline(Config& cfg) {
         const uint64_t mask_words   = (pre_sz + 63u) / 64u;
         const uint64_t per_genome_bytes = static_cast<uint64_t>(avail_ks.size())
             * (static_cast<uint64_t>(pre_sz) * 2ull * sizeof(uint16_t)   // sigs+sig2s
-               + mask_words * sizeof(uint64_t));                          // mask
+               + mask_words * sizeof(uint64_t)                            // mask
+               + sizeof(uint32_t) + sizeof(uint64_t) + sizeof(uint8_t));  // bins, length, presence
         const size_t wave_max_genomes = std::max<size_t>(
             1, static_cast<size_t>(budget_bytes / std::max<uint64_t>(1, per_genome_bytes)));
 
@@ -750,7 +777,15 @@ int run_pipeline(Config& cfg) {
                      budget_bytes >> 20, wave_max_genomes,
                      per_genome_bytes / avail_ks.size(), avail_ks.size());
 
+        const char* cross_preload = std::getenv("GEODESIC_CROSS_PRELOAD");
+        const bool preload_cross = cross_preload && std::string_view(cross_preload) == "1";
+        if (preload_cross && !cross.taxa_indices.empty())
+            ordered.emplace_back(UINT16_MAX, std::move(cross));
+
         for (auto& [arch, b] : ordered) {
+            const bool cross_wave = arch == UINT16_MAX;
+            const std::string bucket = cross_wave ? "cross" : std::to_string(arch);
+            size_t cross_checkpoint = 0;
             // Pack taxa into waves preserving original order (disk locality).
             struct Wave {
                 std::vector<size_t> taxa_indices;
@@ -776,27 +811,42 @@ int run_pipeline(Config& cfg) {
 
             if (waves.empty()) {
                 spdlog::info("BUCKET arch={}: all {} taxa already done — skipping",
-                             arch, b.taxa_indices.size());
+                             bucket, b.taxa_indices.size());
                 continue;
             }
             spdlog::info("BUCKET arch={}: {} taxa, {} genomes → {} wave(s)",
-                         arch, b.taxa_indices.size(), b.total_genomes, waves.size());
+                         bucket, b.taxa_indices.size(), b.total_genomes, waves.size());
 
             for (size_t wi = 0; wi < waves.size(); ++wi) {
-                const std::string ck_key = std::to_string(arch) + "_w" + std::to_string(wi);
+                std::string ck_key = bucket + "_w" + std::to_string(wi);
+                if (cross_wave && cfg.with_resume) {
+                    // Completed taxa were filtered before packing. The new wave numbers
+                    // can therefore differ from the ones saved before an interruption.
+                    do {
+                        ck_key = "cross_preload_" + std::to_string(cross_checkpoint++);
+                    } while (resume_done_keys.count(ck_key));
+                }
                 if (cfg.with_resume && resume_done_keys.count(ck_key)) {
                     spdlog::info("BUCKET arch={} wave {}/{}: already done — skipping",
-                                 arch, wi + 1, waves.size());
+                                 bucket, wi + 1, waves.size());
                     continue;
                 }
                 auto& w = waves[wi];
-                spdlog::info("BUCKET arch={} wave {}/{}: {} taxa, {} genomes — preloading all ks",
-                             arch, wi + 1, waves.size(),
+                spdlog::info("BUCKET arch={} wave {}/{}: {} taxa, {} genomes",
+                             bucket, wi + 1, waves.size(),
                              w.taxa_indices.size(), w.total_genomes);
-                try {
-                    wrapped->preload_multi(w.accs, avail_ks, pre_sz, cfg.threads);
-                } catch (const std::exception& e) {
-                    spdlog::warn("BUCKET preload failed: {} — processing without preload", e.what());
+                IPackReader* wave_reader = wrapped.get();
+                if (cross_wave && w.total_genomes > wave_max_genomes) {
+                    spdlog::info("Cross-archive taxon exceeds preload budget; using inner reader");
+                    wave_reader = raw_inner;
+                } else {
+                    try {
+                        wrapped->preload_multi(w.accs, avail_ks, pre_sz, cfg.threads);
+                    } catch (const std::exception& e) {
+                        wrapped->release_sketches();
+                        wave_reader = raw_inner;
+                        spdlog::warn("BUCKET preload failed: {} — processing without preload", e.what());
+                    }
                 }
                 std::vector<Taxon> sub_taxa;
                 sub_taxa.reserve(w.taxa_indices.size());
@@ -804,12 +854,12 @@ int run_pipeline(Config& cfg) {
 
                 if (cfg.with_resume) {
                     RunState wave_state;
-                    process_taxa_parallel(sub_taxa, cfg, wave_state, wrapped.get(),
+                    process_taxa_parallel(sub_taxa, cfg, wave_state, wave_reader,
                                           gunc_scores_ptr, grd_writer.get());
                     writer.write_checkpoint(wave_state, ck_key);
                     run_state.merge(std::move(wave_state));
                 } else {
-                    process_taxa_parallel(sub_taxa, cfg, run_state, wrapped.get(),
+                    process_taxa_parallel(sub_taxa, cfg, run_state, wave_reader,
                                           gunc_scores_ptr, grd_writer.get());
                 }
                 wrapped->release_sketches();
@@ -817,7 +867,7 @@ int run_pipeline(Config& cfg) {
             }
         }
 
-        if (!cross.taxa_indices.empty()) {
+        if (!preload_cross && !cross.taxa_indices.empty()) {
             // Filter out already-completed cross-archive taxa on resume.
             std::vector<Taxon> cross_taxa;
             cross_taxa.reserve(cross.taxa_indices.size());

@@ -370,6 +370,30 @@ public:
         (void)pos;
     }
 
+    // A frame holds every k, so one pass reads and decompresses it once.
+    void visit_sketch_batches_multi_k(
+        const std::vector<std::string>& accessions,
+        const std::vector<uint32_t>& ks, uint32_t sz,
+        const std::function<void(size_t idx, uint32_t k,
+                                 const genopack::SketchResult& sk)>& cb) const override {
+        std::vector<std::pair<genopack::GenomeId, size_t>> id_idx;
+        id_idx.reserve(accessions.size());
+        for (size_t i = 0; i < accessions.size(); ++i) {
+            auto meta = reader_->genome_meta_by_accession(accessions[i]);
+            if (meta) id_idx.emplace_back(meta->genome_id, i);
+        }
+        std::sort(id_idx.begin(), id_idx.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::vector<genopack::GenomeId> sorted_ids;
+        sorted_ids.reserve(id_idx.size());
+        for (const auto& [gid, _] : id_idx) sorted_ids.push_back(gid);
+        reader_->sketch_for_ids_multi_k(sorted_ids, sz,
+            [&](size_t batch_idx, uint32_t, const genopack::SketchResult& sk) {
+                if (std::find(ks.begin(), ks.end(), sk.kmer_size) != ks.end())
+                    cb(id_idx[batch_idx].second, sk.kmer_size, sk);
+            });
+    }
+
     void release_sketches() const override { reader_->release_sketches(); }
     size_t sketch_memory_bytes() const override { return reader_->sketch_memory_bytes(); }
 
