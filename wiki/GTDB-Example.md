@@ -28,17 +28,24 @@ Additional optional columns: `completeness`, `contamination` (CheckM2 values, 0�
 ### From GTDB metadata
 
 ```bash
-# Extract accession, file path, and GTDB lineage from the metadata TSV
-# Assumes assemblies are at /data/genomes/{accession}_genomic.fna.gz
-awk -F'\t' 'NR>1 {
-    gsub(/^GB_|^RS_/, "", $1)          # strip GB_/RS_ prefix
-    print $1 "\t" "/data/genomes/" $1 "_genomic.fna.gz" "\t" $17 "\t" $2 "\t" $3
-}' bac120_metadata_r232.tsv > genomes_raw.tsv
-# Columns: accession  file_path  gtdb_taxonomy  completeness  contamination
+# Point genome_dir at FASTAs named ACCESSION_genomic.fna.gz.
+genome_dir="$PWD/genomes"
+awk -F '\t' -v dir="$genome_dir" 'BEGIN { OFS="\t" }
+    NR==1 {
+        for (i=1; i<=NF; i++) col[$i]=i
+        if (!col["accession"] || !col["gtdb_taxonomy"] ||
+            !col["checkm2_completeness"] || !col["checkm2_contamination"]) exit 1
+        print "accession","file_path","taxonomy","completeness","contamination"
+        next
+    }
+    {
+        acc=$(col["accession"]); sub(/^(GB_|RS_)/,"",acc)
+        print acc,dir "/" acc "_genomic.fna.gz",$(col["gtdb_taxonomy"]),
+              $(col["checkm2_completeness"]),$(col["checkm2_contamination"])
+    }' bac120_metadata_r232.tsv > genomes_raw.tsv
 ```
 
-> Adjust column indices to your metadata version. `$17` is the GTDB lineage in r232;
-> `$2` and `$3` are CheckM2 completeness and contamination.
+This example uses the CheckM2 column names. If the metadata uses another quality source, select the corresponding columns explicitly. Adjust the FASTA filename expression to match the local assembly layout.
 
 ---
 
@@ -91,9 +98,6 @@ Key flags:
 | `--taxon-rank g` | genus | Groups genomes into per-genus shards — critical for NFS read locality during derep |
 | `--cidx` | (omit for GTDB) | Opt in to building the CIDX contig index; off by default. Adds ~20 min for GTDB scale. |
 
-For a full GTDB r232 (~5.2 M genomes) this takes roughly **4–6 hours** on a 48-thread
-NFS node at ~250 MB/s. The resulting archive is ~1.5–2 TB compressed.
-
 ### Multipart build (distributed)
 
 For very large collections or when source genomes are spread across multiple nodes,
@@ -107,18 +111,16 @@ genopack taxonomy partition \
     -o parts/ \
     -r g
 
-# Build each part on a separate node (submit as array job)
+# Run once per part. On a cluster, each loop iteration can be an array task.
+mkdir -p packs
 for i in $(seq 0 7); do
     genopack build \
         -i parts/part_${i}.tsv \
-        -o /scratch/part_${i}.gpk \
-        -t 24 -z 6 --sketch-kmers 16,21 --taxon-rank g &
+        -o "packs/part_${i}.gpk" \
+        -t 24 -z 6 --sketch-kmers 16,21 --taxon-rank g || exit 1
 done
-wait
 
-# Merge into a single multipart set (or use the parts directory directly)
-# geodesic accepts a directory of part_*.gpk archives transparently
-ls /scratch/part_*.gpk -d   # each is a directory itself
+# For this layout, use --pack packs/ in the Geodesic commands below.
 ```
 
 ---
@@ -141,9 +143,7 @@ geodesic takes a plain accession list (one per line). You can generate it from t
 normalised TSV or directly from the archive:
 
 ```bash
-cut -f1 genomes_norm.tsv > accessions.txt
-# or equivalently from the archive:
-# genopack stat gtdb_r232.gpk --list-accessions > accessions.txt
+awk -F '\t' 'NR > 1 {print $1}' genomes_norm.tsv > accessions.txt
 ```
 
 Optionally filter by quality before dereplication:
