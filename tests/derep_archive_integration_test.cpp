@@ -55,8 +55,7 @@ static std::filesystem::path pick_archive() {
     if (const char* env = std::getenv("GEODESIC_TEST_GPK")) {
         if (*env) return std::filesystem::path(env);
     }
-    return std::filesystem::path(
-        "/maps/projects/caeg/scratch/kbd606/tmp/ecoli1k_v4fix.gpk");
+    return {};
 }
 
 } // namespace
@@ -65,10 +64,8 @@ TEST_CASE("derep archive integration: writer ↔ reader on real .gpk", "[derep][
     namespace fs = std::filesystem;
 
     fs::path src_path = pick_archive();
-    if (!fs::exists(src_path)) {
-        WARN("no source archive at " << src_path << " — set GEODESIC_TEST_GPK");
-        return;
-    }
+    if (src_path.empty()) SKIP("Set GEODESIC_TEST_GPK to run the real-archive integration test");
+    REQUIRE(fs::exists(src_path));
 
     genopack::ArchiveSetReader src;
     src.open(src_path);

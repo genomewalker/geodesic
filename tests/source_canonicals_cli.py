@@ -1,6 +1,7 @@
 """Usage: python source_canonicals_cli.py GEODESIC GENOPACK"""
 import csv
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -14,8 +15,8 @@ with tempfile.TemporaryDirectory() as directory:
     packs = root / "packs"
     packs.mkdir()
 
-    def run(*args, ok=True):
-        p = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    def run(*args, ok=True, env=None):
+        p = subprocess.run(args, capture_output=True, text=True, timeout=120, env=env)
         assert (p.returncode == 0) == ok, (args, p.stdout[-1200:], p.stderr[-1200:])
         return p.stdout + p.stderr
 
@@ -52,12 +53,12 @@ with tempfile.TemporaryDirectory() as directory:
         run(genopack, "add-source-signatures", pack, "--input", ids, "--canonical-map", mapping,
             "--part", str(part), "--expect-directory-sha256", digest)
 
-    def derep(pack, accessions, label, ok=True):
+    def derep(pack, accessions, label, ok=True, env=None):
         ids = root / (label + ".acc")
         ids.write_text("\n".join(accessions) + "\n")
         out = root / label
         log = run(geodesic, "derep", "-g", ids, "--pack", pack, "--unnamed-species", "singleton",
-                  "-o", out, "-p", "test", "--threads", "2", ok=ok)
+                  "-o", out, "-p", "test", "--threads", "2", ok=ok, env=env)
         if not ok:
             return log
         results = out / "test"
@@ -79,6 +80,16 @@ with tempfile.TemporaryDirectory() as directory:
     assert derep(packs, ["Foreign", "Alias"], "foreign") == (["Ref"], ["Alias\tRef", "Foreign\tRef"])
     assert derep(left, ["Ref"], "canonical") == (["Ref"], [])
     assert "Missing validated canonical Ref" in derep(right, ["Foreign"], "missing", ok=False)
+    # Reusing an output prefix for a canonical-only run clears a previous alias file.
+    assert derep(left, ["Ref"], "local") == (["Ref"], [])
+    sources = root / "checked.tsv"
+    source_env = dict(os.environ, GEODESIC_CHECKED_SINGLETON_SOURCES=str(sources))
+    with (root / "canonical/test/test_derep_genomes.tsv").open() as stream:
+        native = next(csv.DictReader(stream, delimiter="\t"))["taxonomy"]
+    sources.write_text(f"Ref\t{native}\n")
+    assert derep(left, ["Ref"], "checked", env=source_env) == (["Ref"], [])
+    sources.write_text("Ref\td__wrong\n")
+    assert "native taxonomy mismatch" in derep(left, ["Ref"], "wrong", ok=False, env=source_env)
     scatter_input = root / "scatter.acc"
     scatter_input.write_text("Alias\nForeign\nRef\n")
     scatter = root / "scatter"

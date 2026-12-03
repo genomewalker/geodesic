@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Resolve native Genopack source aliases before dereplication or scatter. Alias sidecars preserve the relationship to the original input.
+- Keep small-taxon sketch rows aligned with accessions, select representatives on sketch Jaccard, and reassign members when a representative is pruned.
+- Load sketches for all requested k-mer lengths from one archive frame pass. Cross-archive wave preloading can be enabled with `GEODESIC_CROSS_PRELOAD=1`.
+- Verify source accessions and native lineages before processing an explicitly designated singleton cohort.
+
 ## 1.2.0 — 2026-07-19
 
 ### Self-describing dereplication output

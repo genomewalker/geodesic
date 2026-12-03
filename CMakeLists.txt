@@ -54,6 +54,9 @@ if(NOT GENOPACK_INCLUDE_DIR OR NOT GENOPACK_LIBRARY)
             "or place genopack as a sibling directory of geodesic.")
     endif()
 endif()
+if(NOT EXISTS "${GENOPACK_INCLUDE_DIR}/genopack/source_signature.hpp")
+    message(FATAL_ERROR "Geodesic requires a Genopack build with native source signatures and canonical mappings.")
+endif()
 message(STATUS "genopack include: ${GENOPACK_INCLUDE_DIR}")
 message(STATUS "genopack library: ${GENOPACK_LIBRARY}")
 
@@ -78,8 +81,8 @@ FetchContent_MakeAvailable(thread_pool)
 FetchContent_Declare(hnswlib
     GIT_REPOSITORY https://github.com/nmslib/hnswlib.git
     GIT_TAG v0.8.0
-    PATCH_COMMAND git apply --check ${CMAKE_CURRENT_SOURCE_DIR}/patches/hnswlib-prefetch-fix.patch
-                  && git apply ${CMAKE_CURRENT_SOURCE_DIR}/patches/hnswlib-prefetch-fix.patch || true)
+    PATCH_COMMAND sh -c "git apply --reverse --check \"$1\" 2>/dev/null || exec git apply \"$1\"" --
+                  "${CMAKE_CURRENT_SOURCE_DIR}/patches/hnswlib-prefetch-fix.patch")
 FetchContent_MakeAvailable(hnswlib)
 
 # Catch2 v3.7.1
@@ -114,8 +117,7 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 # xxhash — required by derep_archive (accession_set_hash, ARMP)
 find_path(Xxhash_INCLUDE_DIR xxhash.h
-    HINTS /usr/local/include /usr/include
-          /maps/projects/fernandezguerra/apps/opt/conda/envs/bioinfo/include)
+    HINTS ENV CONDA_PREFIX PATH_SUFFIXES include)
 if(NOT Xxhash_INCLUDE_DIR)
     message(FATAL_ERROR "xxhash.h not found. Install xxhash or set Xxhash_INCLUDE_DIR.")
 endif()

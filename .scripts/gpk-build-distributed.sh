@@ -24,7 +24,7 @@
 
 set -euo pipefail
 
-GENOPACK=/maps/projects/fernandezguerra/apps/repos/genopack/build/genopack
+GENOPACK="${GENOPACK:-genopack}"
 PYTHON=${PYTHON:-python3}
 
 TSV="${1:?Usage: $0 <input.tsv> <output_dir> [opts] <host1> [host2 ...]}"

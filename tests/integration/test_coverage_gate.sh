@@ -3,13 +3,14 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GEODESIC="${GEODESIC:-${SCRIPT_DIR}/../../build/geodesic}"
-SKANI="${SKANI:-/maps/projects/fernandezguerra/apps/opt/conda/envs/bioinfo/bin/skani}"
+SKANI="${SKANI:-skani}"
+GENOPACK="${GENOPACK:-genopack}"
 INPUT_TSV="${1:-${SCRIPT_DIR}/test_input.tsv}"
 ANI_THRESHOLD="${2:-95.0}"
 THREADS="${3:-4}"
 
-for tool in "$GEODESIC" "$SKANI"; do
-    [[ -x "$tool" ]] || { echo "ERROR: not found or not executable: $tool"; exit 1; }
+for tool in "$GEODESIC" "$SKANI" "$GENOPACK"; do
+    command -v "$tool" >/dev/null || { echo "ERROR: not found or not executable: $tool"; exit 1; }
 done
 [[ -f "$INPUT_TSV" ]] || { echo "ERROR: input TSV not found: $INPUT_TSV"; exit 1; }
 
@@ -21,26 +22,32 @@ WORKDIR=$(mktemp -d /tmp/geodesic_inttest_XXXXXX)
 trap 'rm -rf "$WORKDIR"' EXIT
 echo "Working directory: $WORKDIR"
 
-# --- Step 1: Run geodesic ---
-echo ""
-echo "==> Step 1: Running geodesic derep..."
-"$GEODESIC" derep \
-    --tax-file "$INPUT_TSV" \
-    --prefix test \
-    --out-dir "$WORKDIR" \
-    --threads "$THREADS" \
-    --ani-threshold "$ANI_THRESHOLD" \
-    -q \
-    2>&1 | tail -10
-
-DEREP_TSV="$WORKDIR/test_derep_genomes.tsv"
+# Resolve manifest paths, then build the pack used by the current CLI.
+python3 - "$INPUT_TSV" "$WORKDIR" <<'PYCODE'
+import csv, os, sys
+from pathlib import Path
+source, dest = map(Path, sys.argv[1:])
+genomes = Path(os.environ.get("GENOME_DIR", source.resolve().parent))
+with source.open() as stream, (dest / "manifest.tsv").open("w") as mf, (dest / "accessions").open("w") as ids:
+    reader = csv.DictReader(stream, delimiter="\t")
+    writer = csv.writer(mf, delimiter="\t", lineterminator="\n")
+    writer.writerow(["accession", "taxonomy", "file_path"])
+    for row in reader:
+        fasta = (genomes / row["file"]).resolve(strict=True)
+        writer.writerow([row["accession"], row["taxonomy"], fasta])
+        print(row["accession"], file=ids)
+PYCODE
+"$GENOPACK" build -i "$WORKDIR/manifest.tsv" -o "$WORKDIR/test.gpk" -t "$THREADS" --sketch
+"$GEODESIC" derep -g "$WORKDIR/accessions" --pack "$WORKDIR/test.gpk" \
+    -p test -o "$WORKDIR" --threads "$THREADS" --ani-threshold "$ANI_THRESHOLD"
+DEREP_TSV="$WORKDIR/test/test_derep_genomes.tsv"
 [[ -f "$DEREP_TSV" ]] || { echo "ERROR: geodesic did not produce $DEREP_TSV"; exit 1; }
 
 # --- Step 2: Extract rep and non-rep file lists from TSV ---
 echo ""
 echo "==> Step 2: Extracting representatives and non-representatives from TSV..."
 
-python3 - "$DEREP_TSV" "$INPUT_TSV" "$WORKDIR" <<'PYEOF'
+python3 - "$DEREP_TSV" "$WORKDIR/manifest.tsv" "$WORKDIR" <<'PYEOF'
 import sys, csv, os
 
 derep_file = sys.argv[1]
@@ -52,7 +59,7 @@ acc_to_file = {}
 with open(input_file) as f:
     reader = csv.DictReader(f, delimiter='\t')
     for row in reader:
-        acc_to_file[row['accession']] = row['file']
+        acc_to_file[row['accession']] = row['file_path']
 
 # Parse derep TSV to classify reps vs non-reps
 reps = []
@@ -61,22 +68,23 @@ with open(derep_file) as f:
     reader = csv.DictReader(f, delimiter='\t')
     for row in reader:
         acc = row['accession']
-        fpath = acc_to_file.get(acc, '')
-        if not fpath:
-            continue
+        fpath = acc_to_file[acc]
         is_rep = row.get('is_representative', row.get('representative', '')).lower() in ('true', '1', 'yes')
         if is_rep:
             reps.append((acc, fpath))
         else:
             nonreps.append((acc, fpath))
 
+if not acc_to_file or sorted(a for a, _ in reps + nonreps) != sorted(acc_to_file):
+    raise ValueError("Dereplication output does not contain every input accession exactly once")
+
 with open(os.path.join(workdir, 'reps.csv'), 'w') as f:
     for acc, fpath in reps:
-        f.write(f"{acc},{fpath}\n")
+        csv.writer(f).writerow([acc, fpath])
 
 with open(os.path.join(workdir, 'nonreps.csv'), 'w') as f:
     for acc, fpath in nonreps:
-        f.write(f"{acc},{fpath}\n")
+        csv.writer(f).writerow([acc, fpath])
 
 print(f"  Representatives: {len(reps)}")
 print(f"  Non-representatives: {len(nonreps)}")
@@ -100,9 +108,15 @@ if [[ "$N_REPS" -eq 0 ]]; then
     exit 1
 fi
 
-# Build file lists for skani
-cut -d',' -f2 "$WORKDIR/nonreps.csv" | sort -u > "$WORKDIR/query_files.txt"
-cut -d',' -f2 "$WORKDIR/reps.csv"    | sort -u > "$WORKDIR/ref_files.txt"
+python3 - "$WORKDIR" <<'PYCODE'
+import csv, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+for csv_name, list_name in [("nonreps.csv", "query_files.txt"), ("reps.csv", "ref_files.txt")]:
+    with (root / csv_name).open() as stream:
+        paths = sorted({row[1] for row in csv.reader(stream)})
+    (root / list_name).write_text("".join(path + "\n" for path in paths))
+PYCODE
 
 # --- Step 3: Run skani dist ---
 echo ""

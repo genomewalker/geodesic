@@ -1,34 +1,11 @@
-# Integration Tests
+# ANI coverage check
 
-## test_coverage_gate.sh
-
-Verifies that every non-representative genome is within `ani_threshold` ANI of at least one representative, using exact skani pairwise comparison as ground truth.
-
-### Usage
+Run the coverage check on a manifest with tab-separated columns `accession`, `taxonomy` and `file`. Paths in `file` are relative to the manifest directory unless absolute. The included Salmonella manifest lists assembly filenames. Set `GENOME_DIR` to the directory containing those FASTAs.
 
 ```bash
-# Default: 50 S. enterica genomes, 95% ANI threshold
-./test_coverage_gate.sh
-
-# Custom input and threshold
-./test_coverage_gate.sh /path/to/input.tsv 97.0
-
-# Third arg: threads (default 4)
-./test_coverage_gate.sh test_input.tsv 95.0 8
+GENOME_DIR=/path/to/fastas ./test_coverage_gate.sh test_input.tsv 95.0 4
 ```
 
-### Environment variables
+The check builds a sketched Genopack archive, runs Geodesic and verifies that the output contains every input accession exactly once. It then uses skani to measure whether each non-representative meets the ANI threshold against at least one retained genome. The second and third arguments set the threshold and thread count. It reports when all genomes are representatives.
 
-| Variable   | Default                                          |
-|------------|--------------------------------------------------|
-| `GEODESIC` | `../../build/geodesic`                           |
-| `SKANI`    | `/maps/projects/.../conda/envs/bioinfo/bin/skani`|
-
-### What it does
-
-1. Runs `geodesic derep` on the input TSV
-2. Parses the `_derep_genomes.tsv` output to classify representatives and non-representatives
-3. Runs `skani dist` (non-reps as queries, reps as references)
-4. Asserts every non-rep has at least one rep with ANI >= threshold
-
-Exit 0 on pass, 1 on failure.
+`GEODESIC` defaults to the checkout’s `build/geodesic`. Set `GENOPACK` or `SKANI` to override the executables found on PATH.
