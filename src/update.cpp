@@ -115,9 +115,16 @@ int run_update(Config& cfg) {
             to.result.taxonomy          = td.taxonomy;
             to.result.status            = TaxonStatus::SUCCESS;
             to.result.n_genomes         = static_cast<int>(td.genome_ids.size());
-            to.result.n_representatives = static_cast<int>(td.rep_accessions.size());
             to.all_accessions           = td.all_accessions;
-            to.representatives          = td.rep_accessions;
+            // Earlier GEODF writers recorded the representative ordinal as the genome ID.
+            // Their per-genome flags still identify the correct representatives.
+            if (td.all_accessions.empty()) {
+                to.representatives = td.rep_accessions;
+            } else {
+                for (size_t i = 0; i < td.all_accessions.size(); ++i)
+                    if (td.is_rep.at(i)) to.representatives.push_back(td.all_accessions[i]);
+            }
+            to.result.n_representatives = static_cast<int>(to.representatives.size());
             run_state.push(std::move(to));
         });
         spdlog::info("update: {} unchanged taxa copied from prior GEODF",
@@ -166,22 +173,7 @@ int run_update(Config& cfg) {
                 } else {
                     tr.stage = geodf::PipelineStage::COMPLETE;
 
-                    const std::unordered_set<std::string> rep_set(
-                        taxon.representatives.begin(), taxon.representatives.end());
-                    for (uint32_t i = 0; i < static_cast<uint32_t>(taxon.all_accessions.size()); ++i) {
-                        const auto& acc = taxon.all_accessions[i];
-                        tr.genome_ids.push_back(i);
-                        tr.is_rep.push_back(rep_set.count(acc) > 0);
-                        tr.contamination.push_back(0.0f);
-                        tr.all_accessions.push_back(acc);
-                    }
-
-                    for (uint32_t i = 0; i < static_cast<uint32_t>(taxon.representatives.size()); ++i) {
-                        geodf::RepGenome rep;
-                        rep.genome_id = i;
-                        rep.accession = taxon.representatives[i];
-                        tr.reps.push_back(std::move(rep));
-                    }
+                    tr.set_members(taxon.all_accessions, taxon.representatives);
                 }
 
                 geodf_writer.write_taxon(tr);

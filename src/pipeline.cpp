@@ -932,23 +932,7 @@ int run_pipeline(Config& cfg) {
                     tr.stage = geodf::PipelineStage::COMPLETE;
 
                     // Build genome_ids, is_rep, contamination, all_accessions from TaxonOutput
-                    const std::unordered_set<std::string> rep_set(
-                        taxon.representatives.begin(), taxon.representatives.end());
-                    for (uint32_t i = 0; i < static_cast<uint32_t>(taxon.all_accessions.size()); ++i) {
-                        const auto& acc = taxon.all_accessions[i];
-                        tr.genome_ids.push_back(i);
-                        tr.is_rep.push_back(rep_set.count(acc) > 0);
-                        tr.contamination.push_back(0.0f);
-                        tr.all_accessions.push_back(acc);
-                    }
-
-                    // Build reps list in order
-                    for (uint32_t i = 0; i < static_cast<uint32_t>(taxon.representatives.size()); ++i) {
-                        geodf::RepGenome rep;
-                        rep.genome_id = i;
-                        rep.accession = taxon.representatives[i];
-                        tr.reps.push_back(std::move(rep));
-                    }
+                    tr.set_members(taxon.all_accessions, taxon.representatives);
                 }
 
                 geodf_writer.write_taxon(tr);

@@ -5,6 +5,16 @@
 
 using namespace geodf;
 
+TEST_CASE("GEODF representative indices follow the genome list", "[geodf]") {
+    geodf::TaxonResult result;
+    result.set_members({"first", "second", "third"}, {"third", "second"});
+    REQUIRE(result.reps.size() == 2);
+    REQUIRE(result.reps[0].genome_id == 2);
+    REQUIRE(result.reps[1].genome_id == 1);
+    REQUIRE(result.is_rep == std::vector<bool>{false, true, true});
+    REQUIRE_THROWS(result.set_members({"first"}, {"absent"}));
+}
+
 TEST_CASE("GEODF round-trip: single successful taxon", "[geodf]") {
     auto path = std::filesystem::temp_directory_path() / "geodf_test_single.geodf";
     std::filesystem::remove(path);

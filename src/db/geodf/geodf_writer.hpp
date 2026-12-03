@@ -25,6 +25,9 @@ struct RepGenome {
 };
 
 struct TaxonResult {
+    void set_members(const std::vector<std::string>& accessions,
+                     const std::vector<std::string>& representatives);
+
     std::string                    taxonomy;
     std::vector<uint32_t>          genome_ids;
     std::vector<bool>              is_rep;           // parallel to genome_ids

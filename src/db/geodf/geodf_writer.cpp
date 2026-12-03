@@ -7,9 +7,37 @@
 #include <zstd.h>
 #include <spdlog/spdlog.h>
 #include <thread>
+#include <string_view>
+#include <unordered_map>
 #include <chrono>
 
 namespace geodf {
+
+void TaxonResult::set_members(const std::vector<std::string>& accessions,
+                              const std::vector<std::string>& representatives) {
+    all_accessions = accessions;
+    genome_ids.resize(accessions.size());
+    is_rep.assign(accessions.size(), false);
+    contamination.assign(accessions.size(), 0.0f);
+    reps.clear();
+    reps.reserve(representatives.size());
+
+    std::unordered_map<std::string_view, uint32_t> rep_ids;
+    for (const auto& accession : representatives) rep_ids.emplace(accession, UINT32_MAX);
+    for (size_t i = 0; i < accessions.size(); ++i) {
+        genome_ids[i] = static_cast<uint32_t>(i);
+        if (auto rep = rep_ids.find(accessions[i]); rep != rep_ids.end()) {
+            is_rep[i] = true;
+            rep->second = genome_ids[i];
+        }
+    }
+    for (const auto& accession : representatives) {
+        const auto id = rep_ids.at(accession);
+        if (id == UINT32_MAX)
+            throw std::runtime_error("Representative missing from GEODF genome list: " + accession);
+        reps.push_back({id, accession, {}});
+    }
+}
 
 // ── FNV-1a hash for taxonomy strings ─────────────────────────────────────────
 
