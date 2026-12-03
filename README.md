@@ -75,10 +75,6 @@ For taxa spanning multiple parts, set `GEODESIC_CROSS_PRELOAD=1` to preload thei
 
 ANI = (2J/(1+J))^(1/k) × 100.
 
-## GTDB R232 release 1.1
-
-The [database build notes](release-tools/r232-1.1/) identify the clustering source and the importer used to write the final GPD.
-
 ## License
 
 MIT
